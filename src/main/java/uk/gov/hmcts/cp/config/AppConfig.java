@@ -4,6 +4,8 @@ import com.nimbusds.jose.jwk.source.JWKSource;
 import com.nimbusds.jose.jwk.source.JWKSourceBuilder;
 import com.nimbusds.jose.proc.SecurityContext;
 import org.springframework.beans.factory.annotation.Value;
+import org.springframework.boot.http.client.ClientHttpRequestFactoryBuilder;
+import org.springframework.boot.restclient.RestTemplateBuilder;
 import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Configuration;
 import org.springframework.web.client.RestTemplate;
@@ -27,9 +29,14 @@ public class AppConfig {
     @Value("${spring.application.name:service-cp-crime-scheduleandlist-courtschedule}")
     private String applicationName;
 
+    // The simple factory keeps the HttpURLConnection transport that new RestTemplate() used.
     @Bean
-    public RestTemplate restTemplate() {
-        return new RestTemplate();
+    public RestTemplate restTemplate(final RestTemplateBuilder restTemplateBuilder,
+                                     final OutboundTracingInterceptor outboundTracingInterceptor) {
+        return restTemplateBuilder
+                .requestFactoryBuilder(ClientHttpRequestFactoryBuilder.simple())
+                .additionalInterceptors(outboundTracingInterceptor)
+                .build();
     }
 
     @Bean
