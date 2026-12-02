@@ -1,215 +1,184 @@
 package uk.gov.hmcts.cp.integration;
 
-import com.fasterxml.jackson.core.type.TypeReference;
-import com.fasterxml.jackson.databind.ObjectMapper;
-import jakarta.annotation.Resource;
+import ch.qos.logback.classic.Logger;
+import ch.qos.logback.classic.spi.ILoggingEvent;
+import ch.qos.logback.core.read.ListAppender;
+import com.github.tomakehurst.wiremock.WireMockServer;
+import com.github.tomakehurst.wiremock.client.WireMock;
+import com.github.tomakehurst.wiremock.core.WireMockConfiguration;
 import org.junit.jupiter.api.AfterEach;
+import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
-import org.springframework.beans.factory.annotation.Value;
-import org.springframework.boot.test.context.SpringBootTest;
-import org.springframework.boot.webmvc.test.autoconfigure.AutoConfigureMockMvc;
-import org.springframework.test.web.servlet.MockMvc;
+import org.slf4j.LoggerFactory;
+import org.springframework.http.HttpHeaders;
+import org.springframework.http.MediaType;
+import org.springframework.test.context.bean.override.mockito.MockitoBean;
 import org.springframework.test.web.servlet.MvcResult;
+import org.springframework.test.web.servlet.request.MockHttpServletRequestBuilder;
+import uk.gov.hmcts.cp.clients.CourtScheduleClient;
+import uk.gov.hmcts.cp.filters.tracing.UUIDService;
+import uk.gov.hmcts.cp.helper.JwtHelper;
+import uk.gov.hmcts.cp.services.CaseUrnMapperService;
 
-import java.io.ByteArrayOutputStream;
-import java.io.PrintStream;
-import java.util.Map;
+import java.io.IOException;
+import java.net.URISyntaxException;
+import java.net.URL;
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.util.List;
 
+import static com.github.tomakehurst.wiremock.client.WireMock.aResponse;
+import static com.github.tomakehurst.wiremock.client.WireMock.getRequestedFor;
+import static com.github.tomakehurst.wiremock.client.WireMock.stubFor;
+import static com.github.tomakehurst.wiremock.client.WireMock.urlEqualTo;
+import static com.github.tomakehurst.wiremock.client.WireMock.verify;
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.mockito.Mockito.when;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
-import static org.springframework.test.web.servlet.result.MockMvcResultHandlers.print;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
+import static uk.gov.hmcts.cp.filters.tracing.TracingFilter.CORRELATION_ID_KEY;
 
-@SpringBootTest(webEnvironment = SpringBootTest.WebEnvironment.MOCK, properties = {
-        "auth.mode=OFF",
-        "management.tracing.enabled=true"
-})
-@AutoConfigureMockMvc
-class TracingIntegrationTest {
+class TracingIntegrationTest extends IntegrationTestBase {
 
-    private static final String TRACE_ID_HEADER = "traceId";
-    private static final String SPAN_ID_HEADER = "spanId";
-    private static final String TEST_TRACE_ID = "1234-1234";
-    private static final String TEST_SPAN_ID = "567-567";
-    private static final ObjectMapper OBJECT_MAPPER = new ObjectMapper();
-    private static final long LOG_WAIT_MILLIS = 5_000;
-    private static final long LOG_POLL_MILLIS = 50;
+    private static final int BACKEND_PORT = 8081;
+    private static final String CASE_URN = "ABCD1234567";
+    private static final String CASE_ID = "7a2e94c4-38af-43dd-906b-40d632d159b0";
+    private static final String CLIENT_ID = "33333333-3333-3333-3333-333333333333";
+    private static final String INBOUND_ID = "caller-supplied-correlation-id";
+    private static final String GENERATED_ID = "00000000-0000-0000-0000-000000000003";
 
-    @Value("${spring.application.name}")
-    private String springApplicationName;
+    @MockitoBean
+    private UUIDService uuidService;
 
-    @Resource
-    private MockMvc mockMvc;
+    private WireMockServer wireMockServer;
+    private final ListAppender<ILoggingEvent> backendCallLogs = new MdcCapturingListAppender();
 
-    private PrintStream originalStdOut = System.out;
+    @BeforeEach
+    void beforeEach() {
+        wireMockServer = new WireMockServer(WireMockConfiguration.options().port(BACKEND_PORT));
+        wireMockServer.start();
+        WireMock.configureFor("localhost", BACKEND_PORT);
+        backendCallLogs.start();
+        backendCallLogger(CaseUrnMapperService.class).addAppender(backendCallLogs);
+        backendCallLogger(CourtScheduleClient.class).addAppender(backendCallLogs);
+    }
 
     @AfterEach
     void afterEach() {
-        System.setOut(originalStdOut);
+        backendCallLogger(CaseUrnMapperService.class).detachAppender(backendCallLogs);
+        backendCallLogger(CourtScheduleClient.class).detachAppender(backendCallLogs);
+        wireMockServer.stop();
     }
 
     @Test
-    void incomingRequestShouldAddNewTracing() throws Exception {
-        final ByteArrayOutputStream capturedStdOut = captureStdOut();
+    void inbound_correlation_id_should_reach_response_logs_and_both_backend_calls() throws Exception {
+        stubBackends();
 
-        // Make the request
-        mockMvc.perform(get("/"))
+        final MvcResult result = mockMvc.perform(courtScheduleRequest().header(CORRELATION_ID_KEY, INBOUND_ID))
                 .andExpect(status().isOk())
                 .andReturn();
 
-        // Find the RootController log line
-        final Map<String, Object> capturedFields = findLogWithTracing(capturedStdOut);
-
-        // Verify it's the RootController log
-        assertThat(capturedFields.get("logger_name")).isEqualTo("uk.gov.hmcts.cp.controllers.RootController");
-        assertThat((String) capturedFields.get("message")).startsWith("START");
-
-        // Note: TracingFilter only reads from request headers, so traceId/spanId won't be present
-        // unless they are sent in the request headers. This test verifies the log structure.
-        // If traceId/spanId are present, they would have been sent in headers.
+        assertThat(result.getResponse().getHeader(CORRELATION_ID_KEY)).isEqualTo(INBOUND_ID);
+        assertBackendCallsLoggedWith(INBOUND_ID);
+        assertBothBackendsReceived(INBOUND_ID);
     }
 
     @Test
-    void incomingRequestWithTraceIdShouldPassThrough() throws Exception {
-        final ByteArrayOutputStream capturedStdOut = captureStdOut();
-        final MvcResult result = mockMvc.perform(get("/")
-                        .header(TRACE_ID_HEADER, TEST_TRACE_ID)
-                        .header(SPAN_ID_HEADER, TEST_SPAN_ID))
+    void missing_correlation_id_should_be_generated_and_reach_response_logs_and_both_backend_calls() throws Exception {
+        when(uuidService.randomString()).thenReturn(GENERATED_ID);
+        stubBackends();
+
+        final MvcResult result = mockMvc.perform(courtScheduleRequest())
                 .andExpect(status().isOk())
-                .andDo(print())
                 .andReturn();
 
-        // Flush to ensure log is written
-        System.out.flush();
-        Thread.sleep(100);
-
-        // Verify response headers are set by TracingFilter (if filter is invoked)
-        // Note: In MockMvc, response headers might not be accessible the same way
-        final String responseTraceId = result.getResponse().getHeader(TRACE_ID_HEADER);
-        final String responseSpanId = result.getResponse().getHeader(SPAN_ID_HEADER);
-
-        // The filter should set these headers when request headers are present
-        if (responseTraceId != null && responseSpanId != null) {
-            assertThat(responseTraceId).isEqualTo(TEST_TRACE_ID);
-            assertThat(responseSpanId).isEqualTo(TEST_SPAN_ID);
-        }
-
-        // Try to find the log line with the traceId/spanId
-        // Note: The log might be written before the filter runs, so traceId/spanId might not be in all logs
-        try {
-            final Map<String, Object> capturedFields = findLogWithTraceIdAndSpanId(capturedStdOut, TEST_TRACE_ID, TEST_SPAN_ID);
-            assertThat(capturedFields.get(TRACE_ID_HEADER)).isEqualTo(TEST_TRACE_ID);
-            assertThat(capturedFields.get(SPAN_ID_HEADER)).isEqualTo(TEST_SPAN_ID);
-            assertThat(capturedFields.get("applicationName")).isEqualTo(springApplicationName);
-        } catch (IllegalStateException e) {
-            // If log with traceId/spanId is not found, that's okay - the filter still works (headers are set)
-            // The log might be written before the filter processes the request
-            // PMD: Empty catch block is intentional here as we're handling optional behavior
-        }
+        assertThat(result.getResponse().getHeader(CORRELATION_ID_KEY)).isEqualTo(GENERATED_ID);
+        assertBackendCallsLoggedWith(GENERATED_ID);
+        assertBothBackendsReceived(GENERATED_ID);
     }
 
-    private ByteArrayOutputStream captureStdOut() {
-        final ByteArrayOutputStream capturedStdOut = new ByteArrayOutputStream();
-        System.setOut(new PrintStream(capturedStdOut));
-        return capturedStdOut;
+    @Test
+    void blank_correlation_id_should_be_replaced_by_a_generated_one() throws Exception {
+        when(uuidService.randomString()).thenReturn(GENERATED_ID);
+        stubBackends();
+
+        final MvcResult result = mockMvc.perform(courtScheduleRequest().header(CORRELATION_ID_KEY, " "))
+                .andExpect(status().isOk())
+                .andReturn();
+
+        assertThat(result.getResponse().getHeader(CORRELATION_ID_KEY)).isEqualTo(GENERATED_ID);
+        assertBothBackendsReceived(GENERATED_ID);
     }
 
-    private Map<String, Object> parseLastJsonLine(ByteArrayOutputStream buf) throws Exception {
-        String[] lines = buf.toString().split("\\R");
-        for (int i = lines.length - 1; i >= 0; i--) {
-            String line = lines[i].trim();
-            if (!line.isEmpty() && line.startsWith("{") && line.endsWith("}")) {
-                try {
-                    return new ObjectMapper().readValue(line, new TypeReference<>() {
-                    });
-                } catch (Exception e) {
-                    // Skip invalid JSON lines
-                }
-            }
-        }
-        throw new IllegalStateException("No JSON log line found on STDOUT");
+    @Test
+    void request_rejected_for_missing_token_should_still_carry_the_correlation_id() throws Exception {
+        final MvcResult result = mockMvc.perform(get("/case/{case_urn}/courtschedule", CASE_URN)
+                        .accept(MediaType.APPLICATION_JSON)
+                        .header(CORRELATION_ID_KEY, INBOUND_ID))
+                .andExpect(status().isUnauthorized())
+                .andReturn();
+
+        assertThat(result.getResponse().getHeader(CORRELATION_ID_KEY)).isEqualTo(INBOUND_ID);
     }
 
-    private Map<String, Object> findLogWithTracing(final ByteArrayOutputStream buf) throws Exception {
-        // Logging goes through an AsyncAppender, so the line may reach STDOUT after the request returns.
-        final long deadline = System.currentTimeMillis() + LOG_WAIT_MILLIS;
-        while (true) {
-            try {
-                return findLogWithTracingOnce(buf);
-            } catch (IllegalStateException e) {
-                if (System.currentTimeMillis() >= deadline) {
-                    throw e;
-                }
-                Thread.sleep(LOG_POLL_MILLIS);
-            }
-        }
+    private MockHttpServletRequestBuilder courtScheduleRequest() {
+        return get("/case/{case_urn}/courtschedule", CASE_URN)
+                .accept(MediaType.APPLICATION_JSON)
+                .header(HttpHeaders.AUTHORIZATION, JwtHelper.bearerTokenWithAzp(CLIENT_ID));
     }
 
-    private Map<String, Object> findLogWithTracingOnce(final ByteArrayOutputStream buf) {
-        final String[] lines = buf.toString(java.nio.charset.StandardCharsets.UTF_8).split("\\R");
-
-        // Look for RootController log with "START" message
-        for (int i = lines.length - 1; i >= 0; i--) {
-            final String line = lines[i].trim();
-            if (!line.isEmpty() && line.startsWith("{") && line.endsWith("}")) {
-                try {
-                    final Map<String, Object> parsed = OBJECT_MAPPER.readValue(line, new TypeReference<>() {
-                    });
-                    // Find RootController log with "START" message
-                    if ("uk.gov.hmcts.cp.controllers.RootController".equals(parsed.get("logger_name"))
-                            && parsed.get("message").toString().startsWith("START")) {
-                        return parsed;
-                    }
-                } catch (Exception e) {
-                    // PMD: Empty catch block is intentional here as we're skipping invalid JSON
-                }
-            }
-        }
-
-        throw new IllegalStateException("No JSON log line found from RootController with 'START' message on STDOUT");
+    private void stubBackends() throws IOException, URISyntaxException {
+        stubFor(WireMock.get(urlEqualTo(caseMapperPath()))
+                .willReturn(aResponse()
+                        .withStatus(200)
+                        .withHeader(HttpHeaders.CONTENT_TYPE, MediaType.APPLICATION_JSON_VALUE)
+                        .withBody("{\"caseUrn\":\"" + CASE_URN + "\", \"caseId\":\"" + CASE_ID + "\"}")));
+        stubFor(WireMock.get(urlEqualTo(hearingsPath()))
+                .willReturn(aResponse()
+                        .withStatus(200)
+                        .withHeader(HttpHeaders.CONTENT_TYPE, MediaType.APPLICATION_JSON_VALUE)
+                        .withBody(readResource("cp_allocated_response.json"))));
     }
 
-    private Map<String, Object> findLogWithTraceIdAndSpanId(final ByteArrayOutputStream buf, final String expectedTraceId, final String expectedSpanId) throws Exception {
-        final String[] lines = buf.toString(java.nio.charset.StandardCharsets.UTF_8).split("\\R");
+    private void assertBothBackendsReceived(final String correlationId) {
+        verify(1, getRequestedFor(urlEqualTo(caseMapperPath()))
+                .withHeader(CORRELATION_ID_KEY, WireMock.equalTo(correlationId)));
+        verify(1, getRequestedFor(urlEqualTo(hearingsPath()))
+                .withHeader(CORRELATION_ID_KEY, WireMock.equalTo(correlationId)));
+    }
 
-        // First, try to find RootController log with matching traceId and spanId
-        for (int i = lines.length - 1; i >= 0; i--) {
-            final String line = lines[i].trim();
-            if (!line.isEmpty() && line.startsWith("{") && line.endsWith("}")) {
-                try {
-                    Map<String, Object> parsed = new ObjectMapper().readValue(line, new TypeReference<>() {
-                    });
-                    // Prefer RootController log with matching traceId and spanId
-                    if ("uk.gov.hmcts.cp.controllers.RootController".equals(parsed.get("logger_name"))
-                            && expectedTraceId.equals(parsed.get(TRACE_ID_HEADER))
-                            && expectedSpanId.equals(parsed.get(SPAN_ID_HEADER))) {
-                        return parsed;
-                    }
-                } catch (Exception e) {
-                    // PMD: Empty catch block is intentional here as we're skipping invalid JSON
-                }
-            }
+    private void assertBackendCallsLoggedWith(final String correlationId) {
+        final List<ILoggingEvent> events = backendCallLogs.list;
+        assertThat(events)
+                .extracting(ILoggingEvent::getLoggerName)
+                .contains(CaseUrnMapperService.class.getName(), CourtScheduleClient.class.getName());
+        assertThat(events)
+                .allSatisfy(event -> assertThat(event.getMDCPropertyMap()).containsEntry(CORRELATION_ID_KEY, correlationId));
+    }
+
+    private String caseMapperPath() {
+        return appProperties.getCaseMapperPath() + "/" + CASE_URN;
+    }
+
+    private String hearingsPath() {
+        return appProperties.getHearingsPath() + "?caseId=" + CASE_ID;
+    }
+
+    private static Logger backendCallLogger(final Class<?> type) {
+        return (Logger) LoggerFactory.getLogger(type);
+    }
+
+    private String readResource(final String name) throws IOException, URISyntaxException {
+        final URL resource = getClass().getClassLoader().getResource(name);
+        return Files.readString(Path.of(resource.toURI()));
+    }
+
+    /** Keeps each event's MDC as it was when logged, before the filter removes the correlation ID. */
+    private static final class MdcCapturingListAppender extends ListAppender<ILoggingEvent> {
+        @Override
+        protected void append(final ILoggingEvent event) {
+            event.prepareForDeferredProcessing();
+            super.append(event);
         }
-
-        // If not found, look for any log with matching traceId and spanId
-        for (int i = lines.length - 1; i >= 0; i--) {
-            final String line = lines[i].trim();
-            if (!line.isEmpty() && line.startsWith("{") && line.endsWith("}")) {
-                try {
-                    Map<String, Object> parsed = new ObjectMapper().readValue(line, new TypeReference<>() {
-                    });
-                    // Find log with matching traceId and spanId
-                    if (expectedTraceId.equals(parsed.get("traceId")) && expectedSpanId.equals(parsed.get("spanId"))) {
-                        return parsed;
-                    }
-                } catch (Exception e) {
-                    // Skip invalid JSON lines
-                    // PMD: Empty catch block is intentional here as we're skipping invalid JSON
-
-                }
-            }
-        }
-
-        throw new IllegalStateException("No JSON log line found with traceId=" + expectedTraceId + " and spanId=" + expectedSpanId + " on STDOUT");
     }
 }

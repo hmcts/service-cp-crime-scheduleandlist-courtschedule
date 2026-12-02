@@ -11,7 +11,7 @@ Configuring logging with logback.xml is the simplest approach
 We can add any global logging fields by adding to MDC in any request filter
 i.e. In TracingFilter.java we have these lines to add applicationName to every log entry 
 ```
-        public TracingFilter(@Value("${spring.application.name}") String applicationName)
+        @Value("${spring.application.name}") final String applicationName
         ...
         MDC.put(APPLICATION_NAME, applicationName);
 ```

@@ -27,6 +27,7 @@ uk.gov.hmcts.cp/
     CourtScheduleClient                     RestTemplate → CP backend; sets CJSCPPUID header
   config/
     AppConfig                               @Bean RestTemplate, HttpClient, ClockService, JWKSource, EntraTokenValidator
+    OutboundTracingInterceptor              Adds X-Correlation-Id to every backend call made through the RestTemplate
     AppPropertiesBackend                    @Value AMP_BACKEND_URL, CP_BACKEND_URL
   controllers/
     CourtScheduleController                 Implements generated API; delegates to CourtScheduleService
@@ -40,7 +41,8 @@ uk.gov.hmcts.cp/
   filters/
     ClientIdResolutionFilter                Validates Entra bearer tokens; see docs/jwt-validation-spec.md
     HearingResponseFilter                   Strips or transforms backend hearing fields before mapping
-    TracingFilter                           Reads/generates X-Correlation-Id; propagates via MDC
+    tracing/TracingFilter                   Reads X-Correlation-Id (generates one if missing or blank); sets it in MDC and on the response
+    tracing/UUIDService                     Generates correlation IDs
   mappers/
     HearingsMapper                          Maps HearingResponse domain DTO to API response model
   services/
