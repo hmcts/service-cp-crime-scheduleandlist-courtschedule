@@ -74,7 +74,7 @@ class CourtScheduleControllerTest {
         when(caseUrnMapperService.getCaseId(anyString())).thenReturn(caseId);
         when(courtScheduleService.getCourtScheduleByCaseId(caseId)).thenReturn(mockResponse);
 
-        ResponseEntity<?> response = courtScheduleController.getCourtScheduleByCaseUrn(caseUrn.toString());
+        ResponseEntity<?> response = courtScheduleController.getCourtScheduleByCaseUrn(caseUrn.toString(), null);
 
         assertNotNull(response);
         assertEquals(HttpStatus.OK, response.getStatusCode());
@@ -115,7 +115,7 @@ class CourtScheduleControllerTest {
         lenient().when(caseUrnMapperService.getCaseId(anyString())).thenReturn(caseId);
         lenient().when(courtScheduleService.getCourtScheduleByCaseId(caseId)).thenReturn(mockResponse);
 
-        ResponseEntity<?> response = courtScheduleController.getCourtScheduleByCaseUrn(unsanitizedCaseUrn);
+        ResponseEntity<?> response = courtScheduleController.getCourtScheduleByCaseUrn(unsanitizedCaseUrn, null);
         assertNotNull(response);
         assertEquals(HttpStatus.OK, response.getStatusCode());
     }
