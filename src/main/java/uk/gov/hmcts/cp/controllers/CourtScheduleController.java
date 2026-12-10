@@ -27,7 +27,7 @@ public class CourtScheduleController implements CourtScheduleApi {
 
     @Override
     @NonNull
-    public ResponseEntity<CourtScheduleResponse> getCourtScheduleByCaseUrn(final String caseUrn) {
+    public ResponseEntity<CourtScheduleResponse> getCourtScheduleByCaseUrn(final String caseUrn, final String xCorrelationId) {
         try {
             final String sanitizedCaseUrn = Encode.forJava(caseUrn);
             log.info("Received request to get court schedule for caseUrn:{}", sanitizedCaseUrn);

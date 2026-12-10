@@ -34,7 +34,7 @@ apply {
 // Sadly, dependabot does not track dependencies in the apply-from files
 dependencies {
   // Api spec
-  implementation "uk.gov.hmcts.cp:api-cp-crime-schedulingandlisting-courtschedule:1.1.9"
+  implementation "uk.gov.hmcts.cp:api-cp-crime-schedulingandlisting-courtschedule:1.1.10"
 
   // Resolves the @Schema/@Parameter annotations on the generated api-cp-* interface/models at
   // compile time - without it -Werror fails on "unknown enum constant" for their RequiredMode/
